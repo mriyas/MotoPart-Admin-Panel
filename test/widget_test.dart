@@ -42,6 +42,9 @@ void main() {
       await tester.tap(find.text('Catalog').first);
       await tester.pumpAndSettle();
       expect(find.text('Catalog management'), findsOneWidget);
+      for (final label in ['Makes', 'Models', 'Years', 'Series', 'Subparts']) {
+        expect(find.widgetWithText(ChoiceChip, label), findsNothing);
+      }
       await tester.tap(find.text('Add record'));
       await tester.pumpAndSettle();
       final fields = find.byType(TextFormField);
@@ -50,6 +53,22 @@ void main() {
       await tester.tap(find.text('Create'));
       await tester.pumpAndSettle();
       expect(find.text('Motorcycle'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Makes').first);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextButton, 'Car'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Models').first);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextButton, 'Toyota'), findsOneWidget);
+      expect(find.text('Land Cruiser'), findsOneWidget);
+      expect(find.text('Patrol'), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Toyota'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextButton, 'Car'), findsOneWidget);
+      expect(find.text('Land Cruiser'), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Car'));
+      await tester.pumpAndSettle();
+      expect(find.text('Car'), findsOneWidget);
+      expect(find.text('Toyota'), findsNothing);
       await tester.tap(find.text('العربية'));
       await tester.pumpAndSettle();
       expect(find.text('إدارة الكتالوج'), findsOneWidget);

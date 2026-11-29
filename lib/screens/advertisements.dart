@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
@@ -354,6 +356,8 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _en, _ar, _textEn, _textAr, _url, _order;
   String? _imageUrl, _objectKey, _error;
+  Uint8List? _pendingImage;
+  String? _pendingName, _pendingMime;
   bool _active = true, _busy = false, _uploading = false;
   @override
   void initState() {
@@ -408,18 +412,14 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
         _uploading = true;
         _error = null;
       });
-      final result = await widget.app.api.upload(
-        file.name,
-        await file.readAsBytes(),
-        ext == 'jpg' || ext == 'jpeg' ? 'image/jpeg' : 'image/$ext',
-      );
-      if (result['objectKey'] == null || result['url'] == null) {
-        throw ApiException(502, 'The upload response is incomplete.');
-      }
+      final bytes = await file.readAsBytes();
       if (mounted) {
         setState(() {
-          _imageUrl = result['url'] as String;
-          _objectKey = result['objectKey'] as String;
+          _pendingImage = bytes;
+          _pendingName = file.name;
+          _pendingMime = ext == 'jpg' || ext == 'jpeg'
+              ? 'image/jpeg'
+              : 'image/$ext';
         });
       }
     } catch (e) {
@@ -434,7 +434,7 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
       : null;
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
-    if ((_imageUrl ?? '').isEmpty) {
+    if (_pendingImage == null && (_imageUrl ?? '').isEmpty) {
       setState(() => _error = 'Image required.');
       return;
     }
@@ -443,6 +443,21 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
       _error = null;
     });
     try {
+      final image = _pendingImage;
+      if (image != null) {
+        final result = await widget.app.api.upload(
+          _pendingName!,
+          image,
+          _pendingMime!,
+        );
+        if (result['objectKey'] is! String || result['url'] is! String) {
+          throw ApiException(502, 'The upload response is incomplete.');
+        }
+        if (!mounted) return;
+        _imageUrl = result['url'] as String;
+        _objectKey = result['objectKey'] as String;
+        _pendingImage = null;
+      }
       await widget.app.api.request(
         widget.record == null ? 'POST' : 'PUT',
         'advertisements${widget.record == null ? '' : '/${Uri.encodeComponent('${widget.record!['id']}')}'}',
@@ -496,7 +511,15 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
                   ),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: NetworkPhoto(_imageUrl, height: 150),
+                  child: _pendingImage == null
+                      ? NetworkPhoto(_imageUrl, height: 150)
+                      : Image.memory(
+                          _pendingImage!,
+                          height: 150,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, _, _) =>
+                              const NetworkPhoto(null, height: 150),
+                        ),
                 ),
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
@@ -504,7 +527,7 @@ class _AdvertisementEditorState extends State<AdvertisementEditor> {
                   icon: const Icon(Icons.cloud_upload_outlined),
                   label: Text(
                     app.tr(
-                      (_imageUrl ?? '').isEmpty
+                      _pendingImage == null && (_imageUrl ?? '').isEmpty
                           ? 'Choose image'
                           : 'Replace image',
                     ),

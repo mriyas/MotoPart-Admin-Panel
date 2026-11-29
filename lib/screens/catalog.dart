@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -5,10 +6,39 @@ import '../core/api.dart';
 import '../core/app_state.dart';
 import 'shared.dart';
 
+// Vehicle fitments and the reusable parts catalog have separate parents.
+Iterable<int> catalogAncestors(int level) => switch (level) {
+  >= 1 && <= 4 => Iterable<int>.generate(level),
+  6 => const [5],
+  _ => const [],
+};
+
+String? catalogParentRedirect(String resource, Map<String, String> parents) {
+  final selected = <String, String>{};
+  for (final level in catalogAncestors(catalogResources.indexOf(resource))) {
+    final field = parentFields[level];
+    final id = parents[field];
+    if (id == null || id.isEmpty) {
+      return Uri(
+        path: '/catalog/${catalogResources[level]}',
+        queryParameters: selected.isEmpty ? null : selected,
+      ).toString();
+    }
+    selected[field] = id;
+  }
+  return null;
+}
+
 class CatalogScreen extends StatefulWidget {
   final AppState app;
   final String resource;
-  const CatalogScreen(this.app, {this.resource = 'vehicle-types', super.key});
+  final Map<String, String> parents;
+  const CatalogScreen(
+    this.app, {
+    this.resource = 'vehicle-types',
+    this.parents = const {},
+    super.key,
+  });
   @override
   State<CatalogScreen> createState() => _CatalogScreenState();
 }
@@ -16,23 +46,55 @@ class CatalogScreen extends StatefulWidget {
 class _CatalogScreenState extends State<CatalogScreen> {
   final _search = TextEditingController();
   late Future<dynamic> _future;
+  final _parentNames = <int, Future<dynamic>>{};
   int _page = 0;
   bool _mutating = false;
   int get _level => catalogResources
       .indexOf(widget.resource)
       .clamp(0, catalogResources.length - 1);
+
+  Map<String, String> _filters(int level, Map<String, dynamic> source) => {
+    for (final i in catalogAncestors(level))
+      if (source[parentFields[i]] case final String id when id.isNotEmpty)
+        parentFields[i]: id,
+  };
+
+  void _loadParents() {
+    _parentNames.clear();
+    for (final i in catalogAncestors(_level)) {
+      final id = widget.parents[parentFields[i]];
+      if (id == null || id.isEmpty) continue;
+      _parentNames[i] = widget.app.api
+          .request('GET', '${catalogResources[i]}/${Uri.encodeComponent(id)}')
+          .then<dynamic>((value) => value, onError: (Object _) => null);
+    }
+  }
+
+  void _browse(int level, Map<String, dynamic> source) {
+    final filters = _filters(level, source);
+    context.go(
+      Uri(
+        path: '/catalog/${catalogResources[level]}',
+        queryParameters: filters.isEmpty ? null : filters,
+      ).toString(),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
+    _loadParents();
     _load();
   }
 
   @override
   void didUpdateWidget(CatalogScreen old) {
     super.didUpdateWidget(old);
-    if (old.resource != widget.resource) {
+    if (old.resource != widget.resource ||
+        !mapEquals(old.parents, widget.parents)) {
       _page = 0;
       _search.clear();
+      _loadParents();
       _load();
     }
   }
@@ -41,7 +103,12 @@ class _CatalogScreenState extends State<CatalogScreen> {
     _future = widget.app.api.request(
       'GET',
       catalogResources[_level],
-      query: {'search': _search.text.trim(), 'page': _page, 'size': 10},
+      query: {
+        ..._filters(_level, widget.parents),
+        'search': _search.text.trim(),
+        'page': _page,
+        'size': 10,
+      },
     );
   }
 
@@ -59,7 +126,12 @@ class _CatalogScreenState extends State<CatalogScreen> {
     final changed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => CatalogEditor(widget.app, _level, record: record),
+      builder: (ctx) => CatalogEditor(
+        widget.app,
+        _level,
+        record: record,
+        parents: _filters(_level, widget.parents),
+      ),
     );
     if (mounted && (changed == true || record == null)) {
       _reload();
@@ -161,27 +233,40 @@ class _CatalogScreenState extends State<CatalogScreen> {
             label: Text(app.tr('Add record')),
           ),
         ),
-        if (widget.resource != 'cities')
+        if (_parentNames.isNotEmpty)
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
               color: const Color(0xFFEBEFF9),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 const Icon(Icons.account_tree_outlined, color: brand, size: 20),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    app.tr(
-                      'Vehicle type → Make → Model → Year → Series → Part → Subpart',
-                    ),
-                    style: const TextStyle(
-                      color: brand,
-                      fontSize: 13,
-                      height: 1.6,
-                    ),
+                for (final entry in _parentNames.entries) ...[
+                  FutureBuilder<dynamic>(
+                    future: entry.value,
+                    builder: (context, snapshot) {
+                      final parent = snapshot.data;
+                      return TextButton(
+                        onPressed: () => _browse(entry.key, widget.parents),
+                        child: Text(
+                          parent is Json
+                              ? app.name(parent)
+                              : app.tr(catalogLabels[entry.key]),
+                        ),
+                      );
+                    },
+                  ),
+                  const Icon(Icons.navigate_next, size: 18),
+                ],
+                Text(
+                  app.tr(catalogLabels[_level]),
+                  style: const TextStyle(
+                    color: brand,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -192,18 +277,19 @@ class _CatalogScreenState extends State<CatalogScreen> {
           primary: false,
           scrollDirection: Axis.horizontal,
           child: Row(
-            children: List.generate(
-              catalogResources.length,
-              (i) => Padding(
-                padding: const EdgeInsetsDirectional.only(end: 8),
-                child: ChoiceChip(
-                  label: Text(app.tr(catalogLabels[i])),
-                  selected: i == _level,
-                  onSelected: (_) =>
-                      context.go('/catalog/${catalogResources[i]}'),
-                ),
-              ),
-            ),
+            children: [
+              for (var i = 0; i < catalogResources.length; i++)
+                if (catalogAncestors(i).isEmpty)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 8),
+                    child: ChoiceChip(
+                      label: Text(app.tr(catalogLabels[i])),
+                      selected:
+                          i == _level || catalogAncestors(_level).contains(i),
+                      onSelected: (_) => _browse(i, const {}),
+                    ),
+                  ),
+            ],
           ),
         ),
         const SizedBox(height: 20),
@@ -343,6 +429,23 @@ class _CatalogScreenState extends State<CatalogScreen> {
                                           DataCell(
                                             Row(
                                               children: [
+                                                if (_level < 4 || _level == 5)
+                                                  TextButton(
+                                                    onPressed: () => _browse(
+                                                      _level + 1,
+                                                      {
+                                                        ...widget.parents,
+                                                        parentFields[_level]:
+                                                            r['id'].toString(),
+                                                      },
+                                                    ),
+                                                    child: Text(
+                                                      app.tr(
+                                                        catalogLabels[_level +
+                                                            1],
+                                                      ),
+                                                    ),
+                                                  ),
                                                 IconButton(
                                                   tooltip: app.tr('Edit'),
                                                   onPressed: _mutating
@@ -409,7 +512,14 @@ class CatalogEditor extends StatefulWidget {
   final AppState app;
   final int level;
   final Json? record;
-  const CatalogEditor(this.app, this.level, {this.record, super.key});
+  final Map<String, String> parents;
+  const CatalogEditor(
+    this.app,
+    this.level, {
+    this.record,
+    this.parents = const {},
+    super.key,
+  });
   @override
   State<CatalogEditor> createState() => _CatalogEditorState();
 }
@@ -457,7 +567,7 @@ class _CatalogEditorState extends State<CatalogEditor> {
   @override
   void initState() {
     super.initState();
-    final r = widget.record ?? {};
+    final r = widget.record ?? widget.parents;
     _entries.add(_CatalogEntry(record: widget.record));
     for (final f in parentFields) {
       _parents[f] = r[f]?.toString();

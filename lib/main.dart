@@ -81,11 +81,19 @@ class _MotoPartAdminState extends State<MotoPartAdmin> {
             ),
             GoRoute(
               path: '/catalog/:resource',
+              redirect: (_, s) => catalogParentRedirect(
+                s.pathParameters['resource']!,
+                s.uri.queryParameters,
+              ),
               builder: (_, s) {
                 final resource = s.pathParameters['resource']!;
                 return _page(
                   () => catalogResources.contains(resource)
-                      ? CatalogScreen(app, resource: resource)
+                      ? CatalogScreen(
+                          app,
+                          resource: resource,
+                          parents: s.uri.queryParameters,
+                        )
                       : const Text('Page not found'),
                 );
               },
